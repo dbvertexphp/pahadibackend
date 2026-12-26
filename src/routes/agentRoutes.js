@@ -4,6 +4,8 @@ const { Agent, AgentPoint, User, Product } = require('../models');
 const { signToken, requireAgent } = require('../middleware/auth');
 const { verifyPassword, normalizeUploadUrl } = require('../utils/helpers');
 
+const { listNotifications } = require('../utils/notificationList');
+
 const router = express.Router();
 
 // POST /api/agent/login
@@ -27,6 +29,10 @@ router.post('/login', async (req, res, next) => {
     const ok = await verifyPassword(password, agent.password);
     if (!ok) {
       return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
+    if (req.body.device_id !== undefined) {
+      await Agent.updateOne({ id: agent.id }, { $set: { device_id: String(req.body.device_id) } });
     }
 
     const token = signToken({
@@ -135,6 +141,16 @@ router.put('/change-password', requireAgent, async (req, res, next) => {
     agent.password = await bcrypt.hash(newPassword, 10);
     await agent.save();
     res.json({ message: 'Password updated successfully' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/notifications', requireAgent, async (req, res, next) => {
+  try {
+    res.json({
+      notifications: await listNotifications({ user_id: req.auth.agentId, user_type: 'agent' }),
+    });
   } catch (err) {
     next(err);
   }

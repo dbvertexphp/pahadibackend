@@ -83,6 +83,7 @@ function formatProductRow(row) {
     isFeatured: Number(row.featured) === 1,
     status: Number(row.status),
     isOutOfStock: Number(row.product_available_status) === 1 || Number(row.stock) === 1,
+    isDeactivated: Number(row.owner_deactivated) === 1,
     rating: spriteRating,
     avgRating: Number(avgRating.toFixed(1)),
     ratingCount: Number(row.rating_count || 0),

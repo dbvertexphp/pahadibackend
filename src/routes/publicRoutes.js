@@ -14,6 +14,7 @@ const {
   TermsCondition,
   ContactUs,
   getNextId,
+  ProductVideo,
 } = require('../models');
 const { optionalAuth } = require('../middleware/auth');
 const { formatProductRow, normalizeUploadUrl } = require('../utils/helpers');
@@ -68,11 +69,11 @@ router.get('/home', async (_req, res, next) => {
       Category.find({}).sort({ category: 1 }).lean(),
       Subcategory.find({}).sort({ sub_category: 1 }).lean(),
       Banner.find({}).sort({ id: -1 }).lean(),
-      Product.find({ featured: 1, status: 0, active_status: { $ne: 1 } })
+      Product.find({ featured: 1, status: 0, active_status: { $ne: 1 }, owner_deactivated: { $ne: 1 } })
         .sort({ priority: -1, id: -1 })
         .limit(24)
         .lean(),
-      Product.find({ status: 0, active_status: { $ne: 1 } })
+      Product.find({ status: 0, active_status: { $ne: 1 }, owner_deactivated: { $ne: 1 } })
         .sort({ id: -1 })
         .limit(40)
         .lean(),
@@ -128,7 +129,7 @@ router.get('/products', async (req, res, next) => {
       offset = 0,
     } = req.query;
 
-    const filter = { status: 0, active_status: { $ne: 1 } };
+    const filter = { status: 0, active_status: { $ne: 1 }, owner_deactivated: { $ne: 1 } };
 
     if (q.trim()) {
       const rx = new RegExp(q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
@@ -186,11 +187,12 @@ router.get('/products/:id', optionalAuth, async (req, res, next) => {
     if (!raw) return res.status(404).json({ error: 'Product not found' });
 
     const [enriched] = await enrichProducts([raw]);
-    const [imageRows, ratingRows, sellerDoc, userDoc] = await Promise.all([
+    const [imageRows, ratingRows, sellerDoc, userDoc, videoDoc] = await Promise.all([
       ProductImage.find({ product_id: productId }).sort({ id: 1 }).lean(),
       Rating.find({ product_id: productId }).sort({ id: -1 }).lean(),
       SellerProfile.findOne({ user_id: raw.user_id }).lean(),
       User.findOne({ user_id: raw.user_id }).lean(),
+      ProductVideo.findOne({ product_id: productId }).sort({ id: -1 }).lean(),
     ]);
 
     const reviewerIds = [...new Set(ratingRows.map((r) => r.user_id).filter(Boolean))];
@@ -244,6 +246,7 @@ router.get('/products/:id', optionalAuth, async (req, res, next) => {
       product: {
         ...enriched,
         gallery,
+        video: videoDoc ? normalizeUploadUrl(videoDoc.product_video, 'product') : '',
         reviews,
         seller,
       },

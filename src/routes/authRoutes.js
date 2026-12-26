@@ -12,6 +12,8 @@ const { signToken, requireUser } = require('../middleware/auth');
 const { createUploader } = require('../middleware/upload');
 const { normalizeUploadUrl } = require('../utils/helpers');
 
+const { notifyAgentOf } = require('../utils/notify');
+
 const router = express.Router();
 const profileUpload = createUploader('profile');
 
@@ -96,6 +98,8 @@ router.post('/verify-otp', async (req, res, next) => {
       return res.status(400).json({ error: 'Invalid OTP' });
     }
 
+    if (user.disabled) return res.status(403).json({ error: 'Your account has been disabled' });
+
     user.status = 1;
     user.modified = new Date();
     await user.save();
@@ -133,7 +137,7 @@ router.get('/me', requireUser, async (req, res, next) => {
       User.findOne({ user_id: userId }).lean(),
       SellerProfile.findOne({ user_id: userId }).lean(),
       Wishlist.find({ user_id: userId }).lean(),
-      Notification.countDocuments({ user_id: userId, read_status: 0 }),
+      Notification.countDocuments({ user_id: userId, user_type: { $ne: 'agent' }, read_status: 0 }),
       Chat.countDocuments({ receiver_id: userId, read_status: 0 }),
     ]);
 
@@ -149,6 +153,7 @@ router.get('/me', requireUser, async (req, res, next) => {
         profileImg: resolveProfileImg(u.profile_img),
         sellerProfile: sellerProfile || null,
       },
+      disabled: Boolean(u.disabled),
       wishlistIds: wishRows.map((w) => w.product_id),
       unreadNotifications,
       unreadMessages,
@@ -175,6 +180,7 @@ router.put('/profile', requireUser, profileUpload.single('profile_img'), async (
     if (req.body.agentcode !== undefined) setObj.agentcode = String(req.body.agentcode).trim();
     if (req.file) setObj.profile_img = req.file.filename;
 
+    const before = await User.findOne({ user_id: userId }).lean();
     const u = await User.findOneAndUpdate(
       { user_id: userId },
       { $set: setObj },
@@ -182,6 +188,10 @@ router.put('/profile', requireUser, profileUpload.single('profile_img'), async (
     ).lean();
 
     if (!u) return res.status(404).json({ error: 'User not found' });
+
+    if (setObj.agentcode && setObj.agentcode !== before?.agentcode) {
+      await notifyAgentOf(userId, 'registered with your agent code');
+    }
 
     // Keep SellerProfile in sync if it exists
     const sellerSync = {};

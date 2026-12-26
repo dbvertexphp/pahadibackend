@@ -11,7 +11,12 @@ const {
   Notification,
   User,
   getNextId,
+  Block,
+  ProductVideo,
 } = require('../models');
+const { requireActive } = require('../middleware/active');
+const { notifyUser, notifyAgentOf } = require('../utils/notify');
+const { listNotifications } = require('../utils/notificationList');
 const { requireUser } = require('../middleware/auth');
 const { createUploader } = require('../middleware/upload');
 const { formatProductRow, normalizeUploadUrl } = require('../utils/helpers');
@@ -19,7 +24,7 @@ const { formatProductRow, normalizeUploadUrl } = require('../utils/helpers');
 const router = express.Router();
 const productUpload = createUploader('product');
 
-router.use(requireUser);
+router.use(requireUser, requireActive);
 
 async function enrichList(rawProducts) {
   if (!rawProducts.length) return [];
@@ -125,6 +130,8 @@ router.post('/products', productUpload.array('images', 6), async (req, res, next
       });
     }
 
+    await notifyAgentOf(userId, `added product ${product_name.trim()}`, productId);
+
     res.status(201).json({
       id: productId,
       status: 1,
@@ -193,8 +200,10 @@ router.patch('/products/:id/availability', async (req, res, next) => {
 router.delete('/products/:id', async (req, res, next) => {
   try {
     const productId = Number(req.params.id);
-    await Product.deleteOne({ id: productId, user_id: req.auth.userId });
+    const { deletedCount } = await Product.deleteOne({ id: productId, user_id: req.auth.userId });
+    if (!deletedCount) return res.status(404).json({ error: 'Product not found or unauthorized' });
     await ProductImage.deleteMany({ product_id: productId });
+    await ProductVideo.deleteMany({ product_id: productId });
     res.json({ message: 'Product deleted' });
   } catch (err) {
     next(err);
@@ -300,7 +309,10 @@ router.get('/chats', async (req, res, next) => {
       }
     }
 
-    const threadRows = [...seen.values()];
+    const blocked = new Set(
+      (await Block.find({ sender_id: userId }).lean()).map((b) => b.receiver_id)
+    );
+    const threadRows = [...seen.values()].filter((t) => !blocked.has(t.otherUserId));
     const otherIds = [...new Set(threadRows.map((t) => t.otherUserId))];
     const prodIds = [...new Set(threadRows.map((t) => t.product_id))];
 
@@ -364,6 +376,7 @@ router.get('/chats/:productId/:otherUserId', async (req, res, next) => {
         receiverId: m.receiver_id,
         productId: m.product_id,
         message: m.message,
+        read: m.read_status === 1,
         created: m.created,
       })),
     });
@@ -384,6 +397,14 @@ router.post('/chats', async (req, res, next) => {
       return res.status(400).json({ error: 'receiverId, productId, and message are required' });
     }
 
+    const blocked = await Block.exists({
+      $or: [
+        { sender_id: senderId, receiver_id: receiverId },
+        { sender_id: receiverId, receiver_id: senderId },
+      ],
+    });
+    if (blocked) return res.status(403).json({ error: 'You cannot message this user' });
+
     const now = new Date();
     const id = await getNextId('chats');
     await Chat.create({
@@ -399,16 +420,7 @@ router.post('/chats', async (req, res, next) => {
       time: now.toTimeString().slice(0, 8),
     });
 
-    const notifId = await getNextId('notifications');
-    await Notification.create({
-      id: notifId,
-      user_id: receiverId,
-      sender_id: senderId,
-      message: `New message: ${message.slice(0, 80)}`,
-      read_status: 0,
-      user_type: 'user',
-      created: now,
-    });
+    await notifyUser(receiverId, senderId, `New message: ${message.slice(0, 80)}`, productId, 'chat');
 
     res.status(201).json({
       id,
@@ -426,18 +438,11 @@ router.post('/chats', async (req, res, next) => {
 // GET /api/user/notifications
 router.get('/notifications', async (req, res, next) => {
   try {
-    const rows = await Notification.find({ user_id: req.auth.userId })
-      .sort({ id: -1 })
-      .limit(50)
-      .lean();
     res.json({
-      notifications: rows.map((n) => ({
-        id: n.id,
-        senderId: n.sender_id,
-        message: n.message,
-        readStatus: n.read_status,
-        created: n.created,
-      })),
+      notifications: await listNotifications({
+        user_id: req.auth.userId,
+        user_type: { $ne: 'agent' },
+      }),
     });
   } catch (err) {
     next(err);
@@ -447,7 +452,7 @@ router.get('/notifications', async (req, res, next) => {
 // PATCH /api/user/notifications/read
 router.patch('/notifications/read', async (req, res, next) => {
   try {
-    await Notification.updateMany({ user_id: req.auth.userId }, { $set: { read_status: 1 } });
+    await Notification.updateMany({ user_id: req.auth.userId, user_type: { $ne: 'agent' } }, { $set: { read_status: 1 } });
     res.json({ message: 'All notifications marked as read' });
   } catch (err) {
     next(err);
